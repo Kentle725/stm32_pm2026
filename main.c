@@ -1,7 +1,11 @@
 #include <stdint.h>
+#define STM32F10X_MD
 #include <stm32f10x.h>
 
 #include "spi.h"
+
+#define FONT_WIDTH 5
+
 
 
 void delay(uint32_t ticks) {
@@ -14,7 +18,7 @@ void delay(uint32_t ticks) {
 void display_cmd(uint8_t cmd) {
 	GPIOA->ODR &= ~GPIO_ODR_ODR4; // CS = 0;
 	GPIOA->ODR &= ~GPIO_ODR_ODR1; // DC=0
-	delay(1000);
+	delay(10);
 	SPI1_Write(cmd);
 	// ждём, пока SPI1 закончит передачу последнего бита
 	while (SPI1->SR & SPI_SR_BSY) {}
@@ -25,21 +29,68 @@ void display_cmd(uint8_t cmd) {
 void display_data(uint8_t data) {
 	GPIOA->ODR &= ~GPIO_ODR_ODR4; // CS = 0;
 	GPIOA->ODR |= GPIO_ODR_ODR1; // DC=1
-	delay(1000);
+	delay(10);
 	SPI1_Write(data);
 	while (SPI1->SR & SPI_SR_BSY) {}
 	GPIOA->ODR |= GPIO_ODR_ODR4; // CS=1
 }
 
-// Вывод шахматной доски 8x8 клеток по 8x8 пикселей
-void display_chessboard(void) {
-	for (uint8_t page = 0; page < 8; page++) {
-        for (uint8_t col = 0; col < 128; col++) {
-			// Каждые 8 столбцов (col / 8) меняем цвет, на каждой новой странице (page) сдвигаем шахматный порядок
-            uint8_t is_white = ((col / 8) + page) % 2;
-			display_data(is_white ? 0xFF : 0x00);
-		}
-	}
+
+// Цифры 0-9, 5 байт на символ, вертикальная ориентация (bit 0 = верхний пиксель)
+const uint8_t digits[10][5] = {
+    {0x3E, 0x51, 0x49, 0x45, 0x3E}, // 0
+    {0x00, 0x42, 0x7F, 0x40, 0x00}, // 1
+    {0x42, 0x61, 0x51, 0x49, 0x46}, // 2
+    {0x21, 0x41, 0x45, 0x4B, 0x31}, // 3
+    {0x18, 0x14, 0x12, 0x7F, 0x10}, // 4
+    {0x27, 0x45, 0x45, 0x45, 0x39}, // 5
+    {0x3C, 0x4A, 0x49, 0x49, 0x30}, // 6
+    {0x01, 0x71, 0x09, 0x05, 0x03}, // 7
+    {0x36, 0x49, 0x49, 0x49, 0x36}, // 8
+    {0x06, 0x49, 0x49, 0x29, 0x1E}  // 9
+};
+
+// Вывод одной цифры d в позицию (page, col) — page 0..7, col 0..122
+void display_digit(uint8_t d, uint8_t page, uint8_t col) {
+    // Установка страницы и колонки
+    display_cmd(0xB0 | page);          // Set page
+    display_cmd(0x00 | (col & 0x0F));  // Column LSB
+    display_cmd(0x10 | (col >> 4));    // Column MSB
+
+    for (uint8_t i = 0; i < FONT_WIDTH; i++) {
+        display_data(digits[d][i]); // bitrev — если нужно
+    }
+    display_data(0x00); // промежуток 1 px
+}
+
+void TIM1_Init_1s(void) {
+    RCC->APB2ENR |= RCC_APB2ENR_TIM1EN;
+
+    TIM1->PSC = 7199;  
+    TIM1->ARR = 9999; 
+
+	TIM1->EGR = TIM_EGR_UG;   // применить PSC/ARR и сбросить счётчик
+	TIM1->CR1 = 0;
+	TIM1->DIER = 0;
+	TIM1->CCER = 0;
+	TIM1->BDTR = 0;
+
+    TIM1->DIER |= TIM_DIER_UIE;  // разрешить прерывание по обновлению
+    TIM1->CR1  |= TIM_CR1_CEN;   // запустить таймер
+
+    NVIC_ClearPendingIRQ(TIM1_UP_IRQn);
+    NVIC_EnableIRQ(TIM1_UP_IRQn);
+}
+
+volatile uint8_t current_digit = 0;
+volatile uint8_t need_redraw = 0;
+
+void TIM1_UP_IRQHandler(void) {
+    if (TIM1->SR & TIM_SR_UIF) {
+        TIM1->SR &= ~TIM_SR_UIF; // Сбросить флаг
+        current_digit = (current_digit + 1) % 10;
+        need_redraw = 1;
+    }
 }
 
 int __attribute((noreturn)) main(void) {
@@ -98,8 +149,23 @@ int __attribute((noreturn)) main(void) {
 	for (uint32_t i = 0; i < sizeof(window_cmds); i++)
 		display_cmd(window_cmds[i]);
 
-	// Рисуем шахматную доску
-	display_chessboard();
+	// Очистка: заполнить все страницы нулями
+    for (uint8_t page = 0; page < 8; page++) {
+        display_cmd(0xB0 | page);
+        display_cmd(0x00);
+        display_cmd(0x10);
+        for (uint8_t col = 0; col < 128; col++)
+            display_data(0x00);
+    }
 
-	while (1) {}
+    display_digit(0, 3, 60); // начальная цифра 0
+
+    TIM1_Init_1s();
+
+    while (1) {
+        if (need_redraw) {
+            need_redraw = 0;
+            display_digit(current_digit, 3, 60);
+        }
+    }
 }
