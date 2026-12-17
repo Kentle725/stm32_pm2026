@@ -52,7 +52,8 @@ set(SOURCE_FILES
     stm32/system_stm32f10x.c
     syscalls/syscalls.c
     main.c
-    spi.c)
+    spi.c
+    uart.c)
 
 # file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/.gdbinit DESTINATION ${EXECUTABLE_OUTPUT_PATH})
 
